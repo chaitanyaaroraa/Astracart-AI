@@ -1,8 +1,9 @@
-"""LangChain agent for AstraCart AI.
+"""LangChain tool-calling agent for AstraCart AI.
 
-Pipeline: cache → heuristic route → ChatGoogleGenerativeAI.bind_tools.invoke.
-Tool calls extracted from `response.tool_calls` and dispatched via
-`tool.invoke(args)`. Final answer composed locally — no second LLM call.
+Pipeline: cache → unsupported-term filter → heuristic fast-path → LangChain
+`AgentExecutor` (built with `create_tool_calling_agent`) over Gemini, with a
+model-fallback chain. The agent dynamically picks one of two tools and the
+final answer is composed from the tool's markdown output.
 """
 from __future__ import annotations
 
@@ -12,49 +13,19 @@ import time
 from pathlib import Path
 from typing import Any
 
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
-from langchain_core.tools import BaseTool, tool
+from langchain.agents import AgentExecutor, create_tool_calling_agent
+from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
+from langchain_core.tools import BaseTool
 from langchain_google_genai import ChatGoogleGenerativeAI
 
 from backend import database as db
-from backend import tools as tool_impl
 from backend.cache import AnswerCache
 from backend.config import settings
 from backend.memory import memory
+from backend.tools import compare_products, get_product_details
 
 log = logging.getLogger(__name__)
-
-
-@tool
-def get_product_details(name: str, category: str) -> dict[str, Any]:
-    """Look up the top 3 most similar products to `name` within `category`.
-
-    Use this when the user asks about a specific product, wants details on a
-    product, or describes a feature ('a phone with great camera'). The
-    category MUST be one of: smartphones, laptops, headphones, smartwatches,
-    tablets, cameras, tvs, gaming_consoles, speakers, accessories.
-    """
-    return tool_impl.get_product_details(name=name, category=category)
-
-
-@tool
-def compare_products(
-    product_name_1: str,
-    product_name_2: str,
-    category_1: str,
-    category_2: str,
-) -> dict[str, Any]:
-    """Compare two products side-by-side. Use whenever the user asks to
-    compare, contrast, or pick between two named items. Each `category_*`
-    must be one of: smartphones, laptops, headphones, smartwatches, tablets,
-    cameras, tvs, gaming_consoles, speakers, accessories.
-    """
-    return tool_impl.compare_products(
-        product_name_1=product_name_1,
-        product_name_2=product_name_2,
-        category_1=category_1,
-        category_2=category_2,
-    )
 
 
 TOOLS: list[BaseTool] = [get_product_details, compare_products]
@@ -94,6 +65,13 @@ for _m in (
 
 answer_cache = AnswerCache(Path(settings.DB_PATH).parent / "answer_cache.json")
 
+PROMPT = ChatPromptTemplate.from_messages([
+    ("system", SYSTEM_PROMPT),
+    MessagesPlaceholder(variable_name="chat_history", optional=True),
+    ("human", "{input}"),
+    MessagesPlaceholder(variable_name="agent_scratchpad"),
+])
+
 
 def _make_llm(model_name: str) -> ChatGoogleGenerativeAI:
     return ChatGoogleGenerativeAI(
@@ -104,8 +82,17 @@ def _make_llm(model_name: str) -> ChatGoogleGenerativeAI:
     )
 
 
-def _make_agent(model_name: str):
-    return _make_llm(model_name).bind_tools(TOOLS)
+def _make_executor(model_name: str) -> AgentExecutor:
+    llm = _make_llm(model_name)
+    agent = create_tool_calling_agent(llm, TOOLS, PROMPT)
+    return AgentExecutor(
+        agent=agent,
+        tools=TOOLS,
+        verbose=False,
+        return_intermediate_steps=True,
+        max_iterations=3,
+        handle_parsing_errors=True,
+    )
 
 
 def _is_quota_error(exc: Exception) -> bool:
@@ -335,40 +322,45 @@ def _compose_answer_locally(trace: list[dict[str, Any]]) -> str | None:
     return None
 
 
-def _build_messages(user_question: str, session_id: str) -> list:
-    msgs: list = [SystemMessage(content=SYSTEM_PROMPT)]
+def _build_chat_history(session_id: str) -> list:
+    """Last 3–5 turns from `ShortTermMemory` as LangChain messages."""
+    msgs: list = []
     for turn in memory.get(session_id):
         msgs.append(HumanMessage(content=turn["user"]))
         msgs.append(AIMessage(content=turn["assistant"]))
-    msgs.append(HumanMessage(content=user_question))
     return msgs
+
+
+def _trace_from_intermediate_steps(
+    steps: list[tuple[Any, Any]],
+) -> list[dict[str, Any]]:
+    """Convert AgentExecutor `intermediate_steps` to our trace format."""
+    trace: list[dict[str, Any]] = []
+    for action, observation in steps:
+        trace.append({
+            "tool": getattr(action, "tool", "unknown"),
+            "input": getattr(action, "tool_input", {}),
+            "output": observation,
+        })
+    return trace
 
 
 def _run_with_model(
     model_name: str, user_question: str, session_id: str
 ) -> dict[str, Any]:
-    """One LLM round-trip: bind_tools → invoke → extract tool_calls → tool.invoke."""
-    agent = _make_agent(model_name)
-    response: AIMessage = agent.invoke(_build_messages(user_question, session_id))
+    """One AgentExecutor.invoke round-trip. The agent picks the tool itself."""
+    executor = _make_executor(model_name)
+    result = executor.invoke({
+        "input": user_question,
+        "chat_history": _build_chat_history(session_id),
+    })
 
-    trace: list[dict[str, Any]] = []
-    for tc in response.tool_calls or []:
-        name, args = tc["name"], tc["args"]
-        selected_tool = TOOLS_BY_NAME.get(name)
-        if selected_tool is None:
-            output = {"ok": False, "error": f"Unknown tool {name!r}"}
-        else:
-            try:
-                output = selected_tool.invoke(args)
-            except Exception as exc:
-                log.exception("%s.invoke() failed", name)
-                output = {"ok": False, "error": f"Tool failed: {exc}"}
-        trace.append({"tool": name, "input": args, "output": output})
+    trace = _trace_from_intermediate_steps(result.get("intermediate_steps") or [])
 
     final_text = (
         _compose_answer_locally(trace) or ""
         if trace
-        else (response.content or "").strip()
+        else (result.get("output") or "").strip()
     )
     if not final_text:
         final_text = "Sorry — I couldn't compose an answer this turn. Please rephrase."

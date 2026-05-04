@@ -1,8 +1,9 @@
-"""Tool implementations: category-restricted similarity search + markdown.
+"""LangChain tools (@tool) backed by category-restricted similarity search.
 
-The `@tool`-decorated wrappers live in `backend/agent.py`. Returns are
-JSON-serializable dicts with structured fields plus a `markdown` field of
-HTML-in-Markdown product cards / comparison tables.
+Both tools return JSON-serializable dicts containing structured fields plus a
+`markdown` field of HTML-in-Markdown product cards / comparison tables that
+the frontend renders directly. The agent in `backend/agent.py` reads the
+`markdown` field verbatim — there is no second LLM call to summarise.
 """
 from __future__ import annotations
 
@@ -10,6 +11,8 @@ import logging
 from concurrent.futures import ThreadPoolExecutor
 from html import escape as _esc
 from typing import Any
+
+from langchain_core.tools import tool
 
 from backend import database as db
 from backend.config import settings
@@ -63,7 +66,7 @@ def _resolve_category(category: str | None) -> str | None:
 def _match_within_category(
     query: str, category: str, top_k: int
 ) -> tuple[str | None, list[tuple[Product, float]], str | None]:
-    """Resolve category → load subset → similarity-rank within it."""
+    """Resolve category → load subset → rapidfuzz-rank within it."""
     resolved = _resolve_category(category)
     if resolved is None:
         return None, [], (
@@ -151,23 +154,6 @@ def _md_comparison_table(p1: dict, p2: dict) -> str:
     )
 
 
-# ---------- Tool implementations ----------
-
-def get_product_details(name: str, category: str) -> dict[str, Any]:
-    resolved, ranked, err = _match_within_category(name, category, top_k=3)
-    if err:
-        return {"ok": False, "error": err, "matches": [], "markdown": err}
-    matches = [{**p.to_dict(), "score": round(score, 4)} for p, score in ranked]
-    return {
-        "ok": True,
-        "category": resolved,
-        "query": name,
-        "matches": matches,
-        "markdown": _md_details_block(name, resolved or "", matches),
-        "error": None,
-    }
-
-
 def _resolve_one_side(name: str, category: str) -> dict[str, Any]:
     resolved, ranked, err = _match_within_category(name, category, top_k=1)
     if err:
@@ -191,13 +177,50 @@ def _resolve_one_side(name: str, category: str) -> dict[str, Any]:
     }
 
 
+# ---------- LangChain tools ----------
+
+@tool
+def get_product_details(name: str, category: str) -> dict[str, Any]:
+    """Look up the top 3 most similar products to `name` within `category`.
+
+    Use this when the user asks about a specific product, wants details on a
+    product, or describes a feature ('a phone with great camera'). The
+    `category` argument MUST be one of: smartphones, laptops, headphones,
+    smartwatches, tablets, cameras, tvs, gaming_consoles, speakers,
+    accessories. Returns a dict with keys `ok`, `category`, `query`,
+    `matches` (list of products with similarity scores), and `markdown`
+    (rendered product cards).
+    """
+    resolved, ranked, err = _match_within_category(name, category, top_k=3)
+    if err:
+        return {"ok": False, "error": err, "matches": [], "markdown": err}
+    matches = [{**p.to_dict(), "score": round(score, 4)} for p, score in ranked]
+    return {
+        "ok": True,
+        "category": resolved,
+        "query": name,
+        "matches": matches,
+        "markdown": _md_details_block(name, resolved or "", matches),
+        "error": None,
+    }
+
+
+@tool
 def compare_products(
     product_name_1: str,
     product_name_2: str,
     category_1: str,
     category_2: str,
 ) -> dict[str, Any]:
-    """Parallel side-by-side comparison (one thread per side)."""
+    """Compare two products side-by-side.
+
+    Use whenever the user asks to compare, contrast, or pick between two
+    named items. Each `category_*` argument MUST be one of: smartphones,
+    laptops, headphones, smartwatches, tablets, cameras, tvs,
+    gaming_consoles, speakers, accessories. Returns a dict with keys `ok`,
+    `products` (the two best-matching products), and `markdown` (a rendered
+    comparison table). Each side is resolved in parallel.
+    """
     with ThreadPoolExecutor(max_workers=2) as ex:
         r1 = ex.submit(_resolve_one_side, product_name_1, category_1).result()
         r2 = ex.submit(_resolve_one_side, product_name_2, category_2).result()
