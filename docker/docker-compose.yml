@@ -1,0 +1,35 @@
+# Run from the project root so the build context is the repo root and
+# Docker uses the project's `.dockerignore`:
+#
+#   docker compose -f docker/docker-compose.yml up --build
+#   docker compose -f docker/docker-compose.yml down
+#   docker compose -f docker/docker-compose.yml logs -f
+
+services:
+  astracart:
+    build:
+      context: ..              # project root (one level up from this file)
+      dockerfile: docker/Dockerfile
+    image: astracart-ai:latest
+    container_name: astracart-ai
+    restart: unless-stopped
+    ports:
+      - "8010:8010"   # FastAPI backend
+      - "7870:7870"   # Gradio frontend
+    environment:
+      # Required: pass through your Gemini key from the host shell or `.env`.
+      GEMINI_API_KEY: ${GEMINI_API_KEY:?Set GEMINI_API_KEY in your shell or .env}
+      GEMINI_MODEL: gemini-2.5-flash-lite
+      MEMORY_WINDOW: "5"
+    volumes:
+      # Persist SQLite DB + answer cache across container restarts.
+      - astracart-data:/app/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8010/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+volumes:
+  astracart-data:

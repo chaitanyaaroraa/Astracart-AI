@@ -86,13 +86,15 @@ Each layer is independent:
 
 ## 3. Setup
 
+### Local (Python)
+
 ```bash
 # 1. clone / cd into the directory
 pip install -r requirements.txt
 
 # 2. configure
 cp .env.example .env
-# edit .env and set ANTHROPIC_API_KEY
+# edit .env and set GEMINI_API_KEY
 
 # 3. generate the dataset (also auto-generated on first backend launch)
 python run.py generate
@@ -106,6 +108,46 @@ python run.py all
 
 Frontend: <http://127.0.0.1:7870>
 Backend docs: <http://127.0.0.1:8010/docs>
+
+### Docker
+
+Production-ready single-container image — runs FastAPI (8010) and Gradio
+(7870) in one process. `tini` handles signals; runs as non-root; healthcheck
+hits `/` on the backend; SQLite DB + answer cache persist on a named volume.
+Container files live in [`docker/`](docker/).
+
+**Always run Docker commands from the project root** (the build context must
+be the repo root so `.dockerignore` and the `COPY` statements resolve).
+
+**Option A — `docker run` directly:**
+
+```bash
+docker build -t astracart-ai -f docker/Dockerfile .
+
+docker run --rm \
+  -p 8010:8010 -p 7870:7870 \
+  -e GEMINI_API_KEY=YOUR_KEY_HERE \
+  -v astracart-data:/app/data \
+  --name astracart \
+  astracart-ai
+```
+
+**Option B — `docker compose` (recommended):**
+
+```bash
+# Once: put your key in .env  →  GEMINI_API_KEY=...
+docker compose -f docker/docker-compose.yml up --build       # foreground
+docker compose -f docker/docker-compose.yml up -d --build    # detached
+docker compose -f docker/docker-compose.yml logs -f          # tail logs
+docker compose -f docker/docker-compose.yml down             # stop + remove
+```
+
+Inside the container:
+- backend on `0.0.0.0:8010`, frontend on `0.0.0.0:7870`
+- frontend talks to backend via `BACKEND_URL=http://127.0.0.1:8010` (loopback inside the container)
+- `/app/data` is a volume — SQLite DB and answer cache persist across runs
+
+Open <http://127.0.0.1:7870> after startup.
 
 ---
 

@@ -46,6 +46,8 @@ def cmd_frontend() -> None:
         server_name=settings.FRONTEND_HOST,
         server_port=settings.FRONTEND_PORT,
         quiet=True,
+        css=frontend.CUSTOM_CSS,
+        theme=frontend.THEME,
     )
 
 

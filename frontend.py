@@ -108,7 +108,6 @@ CUSTOM_CSS = """
 /* ---------- THEME TOKENS ---------- */
 .gradio-container {
     --bg-1: #f6f7fb;
-    --bg-2: #eef0f7;
     --surface: #ffffff;
     --surface-2: #fafafe;
     --border: #e5e7ef;
@@ -127,7 +126,6 @@ CUSTOM_CSS = """
 }
 .gradio-container[data-theme="dark"] {
     --bg-1: #0f1117;
-    --bg-2: #0a0c12;
     --surface: #161924;
     --surface-2: #1c1f2c;
     --border: #2a2e3d;
@@ -145,7 +143,6 @@ CUSTOM_CSS = """
 }
 .gradio-container[data-theme="ocean"] {
     --bg-1: #f0f9ff;
-    --bg-2: #e0f2fe;
     --surface: #ffffff;
     --surface-2: #f6fbff;
     --border: #cfe6f5;
@@ -162,7 +159,6 @@ CUSTOM_CSS = """
 }
 .gradio-container[data-theme="sunset"] {
     --bg-1: #fff7f1;
-    --bg-2: #ffeede;
     --surface: #ffffff;
     --surface-2: #fffaf6;
     --border: #f7d9c2;
@@ -179,7 +175,6 @@ CUSTOM_CSS = """
 }
 .gradio-container[data-theme="forest"] {
     --bg-1: #f4faf5;
-    --bg-2: #e7f4ea;
     --surface: #ffffff;
     --surface-2: #f7fbf8;
     --border: #cfe7d3;
@@ -700,16 +695,15 @@ EXAMPLES = [
 ]
 
 
+THEME = gr.themes.Soft(
+    primary_hue="indigo", secondary_hue="violet", neutral_hue="slate",
+)
+
+
 with gr.Blocks(
     title="AstraCart AI",
     fill_height=True,
     analytics_enabled=False,
-    css=CUSTOM_CSS,
-    theme=gr.themes.Soft(
-        primary_hue="indigo",
-        secondary_hue="violet",
-        neutral_hue="slate",
-    ),
 ) as demo:
     # --- header row: brand on the left, theme picker on the right ---
     with gr.Row(elem_classes=["brand-bar"], equal_height=True):
@@ -820,7 +814,7 @@ with gr.Blocks(
         """,
     )
 
-    # Apply saved theme + wire up category-chip → input helper on initial load.
+    # Restore the user's saved theme on initial load.
     demo.load(
         fn=None,
         inputs=None,
@@ -832,13 +826,6 @@ with gr.Blocks(
             let saved = 'light';
             try { saved = localStorage.getItem('astracart-theme') || 'light'; } catch(e) {}
             root.setAttribute('data-theme', saved);
-            window._fillInput = function(text) {
-                const ta = document.querySelector('#message-input textarea');
-                if (!ta) return;
-                ta.value = text;
-                ta.dispatchEvent(new Event('input', { bubbles: true }));
-                ta.focus();
-            };
         }
         """,
     )
@@ -849,4 +836,6 @@ if __name__ == "__main__":
         server_name=FRONTEND_HOST,
         server_port=FRONTEND_PORT,
         quiet=True,
+        css=CUSTOM_CSS,
+        theme=THEME,
     )

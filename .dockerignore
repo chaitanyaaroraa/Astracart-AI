@@ -1,0 +1,46 @@
+# Version control
+.git/
+.gitignore
+.github/
+
+# Secrets — pass GEMINI_API_KEY at runtime (-e or compose) instead.
+.env
+.env.local
+*.env.local
+
+# Runtime state — regenerated on first launch.
+data/ecommerce.db
+data/answer_cache.json
+data/wikipedia_image_cache.json
+
+# Python bytecode / venvs
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+
+# Editor / OS junk
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Tooling caches
+.claude/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Logs / scratch
+*.log
+.runtime.log
+sup.json
+un.json
+resp*.json
+final.json
+
+# Docker self-references
+docker/
+.dockerignore
